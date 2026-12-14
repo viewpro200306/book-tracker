@@ -44,6 +44,8 @@ body{padding-bottom:110px}.lb{font-size:.75rem;color:#6b7280;margin:3px 0 2px}in
 #ag .cp{flex:0 0 auto;padding:6px 12px;font-size:.8rem}
 #im .r{padding:8px 0;border-bottom:1px solid #e5e7eb;font-size:.88rem;line-height:1.5}
 #cl .cp{flex:0 0 auto;padding:6px 14px;font-size:.8rem}
+#selbar{display:none;position:sticky;top:0;z-index:6;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb;margin-bottom:6px}
+#dp{z-index:27}#dp .r{padding:6px 0;border-bottom:1px solid #e5e7eb;font-size:.85rem;line-height:1.45}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;padding:9px 16px;border-radius:20px;font-size:.9rem;display:none;z-index:30}
 @media print{.np{display:none!important}body{background:#fff;padding:0}.wrap{padding:0}.card input{border:0;padding:2px}}
 </style>
@@ -96,8 +98,9 @@ body{padding-bottom:110px}.lb{font-size:.75rem;color:#6b7280;margin:3px 0 2px}in
   </div>
   </details>
 </div>
-<div class="np" style="margin:8px 0"><input id="q" placeholder="🔍 搜尋書名、著者、出版社、ISBN" oninput="render()"><label style="display:flex;gap:6px;align-items:center;font-size:.8rem;color:#555;margin-top:4px"><input type="checkbox" id="qall" style="width:auto" onchange="render()"> 搜尋所有組合（不只目前這一組）</label></div>
+<div class="np" style="margin:8px 0"><input id="q" placeholder="🔍 搜尋書名、著者、出版社、ISBN" oninput="render()"><label style="display:flex;gap:6px;align-items:center;font-size:.8rem;color:#555;margin-top:4px"><input type="checkbox" id="qall" style="width:auto" onchange="render()"> 搜尋所有組合（不只目前這一組）</label><button id="selBtn" class="g" style="width:100%;padding:8px;margin-top:6px;font-size:.85rem" onclick="toggleSel()">☑ 選取模式（一次移動或刪除多本）</button></div>
 <div class="stat" id="stat"></div>
+<div id="selbar"></div>
 <div id="list"></div>
 </div>
 <div id="ov"></div>
@@ -109,6 +112,7 @@ body{padding-bottom:110px}.lb{font-size:.75rem;color:#6b7280;margin:3px 0 2px}in
 <div id="im" class="ovl"></div>
 <div id="ag" class="ovl"></div>
 <div id="cl" class="ovl"></div>
+<div id="dp" class="ovl"></div>
 <div id="toast"></div>
 <div id="last"></div>
 
@@ -132,7 +136,8 @@ function load() {
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(books)); } catch (e) {} }
 const U = '未指定';
-let lastId = null;
+let lastId = null, selMode = false, lastShown = [], dpFn = null;
+const sel = new Set();
 let ctx = (() => { try { return JSON.parse(localStorage.getItem('ctx_v1')) || {}; } catch (e) { return {}; } })();
 let lists = (() => { try { return JSON.parse(localStorage.getItem('lists_v1')) || { ee: [], or: [] }; } catch (e) { return { ee: [], or: [] }; } })();
 ctx.ee = ctx.ee || U; ctx.or = ctx.or || U;
@@ -404,9 +409,7 @@ async function relookup() {
 
 function clearBooks() {
   if (!books.length) return toast('目前沒有書單');
-  if (!confirm('要清空全部 ' + books.length + ' 筆書單嗎？\n公司名單與各組合的版代設定會保留。\n請先確認已按「備份 JSON」存好。')) return;
-  if (!confirm('再確認一次：清空後無法復原，只能靠備份檔匯入還原。確定清空書單？')) return;
-  books = []; lastId = null; save(); document.getElementById('last').style.display = 'none'; render(); toast('已清空書單');
+  openDp('清空全部書單', books.slice(), () => { books = []; lastId = null; sel.clear(); save(); document.getElementById('last').style.display = 'none'; render(); toast('已清空書單'); }, '公司名單與各組合的版代設定會保留。清空後無法復原，請先按「備份 JSON」存好。');
 }
 function clearAll() {
   if (!confirm('要把書單、公司名單、版代設定全部清空嗎？\n請先確認已按「備份 JSON」存好。')) return;
@@ -499,15 +502,18 @@ function deleteName(el) {
     if (!confirm('刪除版代「' + n + '」？' + (u ? '\n' + u + ' 個組合會改回「無版代」，書本身不受影響。' : ''))) return;
     Object.keys(agents).forEach(key => { if (agents[key] === n) delete agents[key]; });
     lists.ag = lists.ag.filter(x => x !== n);
-  } else {
-    const msg = u ? '「' + n + '」底下有 ' + u + ' 筆書。\n刪除後這些書會一起刪除，無法復原。\n（如果只是名稱打錯，請改用「改名」。）\n確定要刪除嗎？' : '刪除「' + n + '」？';
-    if (!confirm(msg)) return;
-    books = books.filter(b => (k === 'ee' ? eeOf(b) : orOf(b)) !== n);
+    save(); saveCtx(); renderNm(); render(); return;
+  }
+  const hit = b => (k === 'ee' ? eeOf(b) : orOf(b)) === n;
+  const run = () => {
+    books = books.filter(b => !hit(b)); sel.clear();
     Object.keys(agents).forEach(key => { const [e, o] = key.split('||'); if ((k === 'ee' && e === n) || (k === 'or' && o === n)) delete agents[key]; });
     lists[k] = lists[k].filter(x => x !== n);
     if (ctx[k] === n) ctx[k] = U;
-  }
-  save(); saveCtx(); renderNm(); render();
+    save(); saveCtx(); renderNm(); render();
+  };
+  if (!u) { if (confirm('刪除「' + n + '」？')) run(); return; }
+  openDp('刪除「' + n + '」和底下的 ' + u + ' 筆書', books.filter(hit), run, '如果只是名稱打錯，請改用「改名」，書不會被刪掉。');
 }
 let mvIds = [];
 function openMvAll() {
@@ -550,7 +556,7 @@ function doMv() {
   });
   if (!lists.ee.includes(ee)) lists.ee.push(ee);
   if (!lists.or.includes(or)) lists.or.push(or);
-  ctx.ee = ee; ctx.or = or; setAg();
+  ctx.ee = ee; ctx.or = or; setAg(); sel.clear();
   save(); saveCtx(); closeMv(); render();
   toast('已移動 ' + moved + ' 本到 ' + ee + ' × ' + or + (dup ? '；' + dup + ' 本目標已有，已合併' : ''));
 }
@@ -731,6 +737,7 @@ function render() {
   const qv = (document.getElementById('q').value || '').trim().toLowerCase(), qall = document.getElementById('qall').checked;
   const hit = b => !qv || [b.title, b.author, b.illus, b.publisher, b.isbn, b.note].join(' ').toLowerCase().includes(qv);
   const mine = (qv && qall) ? books.filter(b => !b.cand && hit(b)) : books.filter(inCtx).filter(hit);
+  lastShown = mine.map(b => b.id);
   const inp = (b, f, lab, warn) => '<div class="lb">' + lab + (warn ? ' <span style="color:#b45309">' + warn + '</span> <button class="np" style="flex:none;padding:2px 10px;font-size:.75rem;background:#d97706" onclick="okPub(' + b.id + ')">✓ 確認無誤</button>' : '') + '</div><input class="' + (warn ? 'warn' : '') + '" value="' + esc(b[f]) + '" onchange="upd(' + b.id + ',\'' + f + '\',this.value.trim())">';
   document.getElementById('list').innerHTML = mine.map(b => {
     const cls = b.title ? 'ok' : (b.st === 'ok' ? 'part' : (b.st === 'miss' ? 'miss' : 'pending'));
@@ -738,11 +745,12 @@ function render() {
     const n = books.filter(x => !x.cand && eeOf(x) === eeOf(b) && orOf(x) === orOf(b) && x.ts <= b.ts).length;
     const pw = b.pubOk ? '' : b.guess ? '⚠ 依 ISBN 推定，請確認' : (b.publisher && b.isbn && b.isbn.startsWith('9784') && isRoman(b.publisher) ? '⚠ 羅馬拼音，請改成日文' : '');
     const idt = b.manual ? '✏️ 手寫' + (b.type ? '・' + esc(b.type) : '') + (b.isbn ? '　' + esc(b.isbn) : '') : esc(b.isbn);
-    return '<div id="c_' + b.id + '" class="card ' + (cls === 'ok' ? '' : cls) + (b.id === lastId ? ' new' : '') + '"><div class="top"><span><b>第 ' + n + ' 本</b>　' + idt + (qv && qall ? ' <span class="s">[' + esc(eeOf(b)) + ' × ' + esc(orOf(b)) + ']</span>' : '') +
+    return '<div id="c_' + b.id + '" class="card ' + (cls === 'ok' ? '' : cls) + (b.id === lastId ? ' new' : '') + '"><div class="top"><span>' + (selMode ? '<input type="checkbox" style="width:auto;margin-right:6px" ' + (sel.has(b.id) ? 'checked ' : '') + 'onchange="togSel(' + b.id + ',this.checked)">' : '') + '<b>第 ' + n + ' 本</b>　' + idt + (qv && qall ? ' <span class="s">[' + esc(eeOf(b)) + ' × ' + esc(orOf(b)) + ']</span>' : '') +
       (b.manual ? '' : ' <span class="badge b-' + cls + '">' + lab + '</span>') + '</span><button class="del np" onclick="del(' + b.id + ')">刪除</button></div>' +
       inp(b, 'title', '書名') + inp(b, 'author', '著者') + inp(b, 'illus', '繪者') + inp(b, 'publisher', '出版社', pw) + inp(b, 'date', '出版日') + inp(b, 'note', '備註') +
       (b.dbg ? '<div class="lb" style="margin-top:4px">查詢紀錄：' + esc(b.dbg) + '</div>' : '') + '<div class="np" style="margin-top:6px"><button class="g" style="padding:6px 12px;font-size:.8rem" onclick="openMv([' + b.id + '])">↪ 移到別組</button></div></div>';
   }).join('') || '<div class="stat">' + (qv ? '沒有符合的書' : '尚無紀錄，開始掃描吧') + '</div>';
+  renderSelBar();
 }
 
 async function dl(name, mime, text) {
@@ -958,6 +966,43 @@ function filterPk() {
   document.querySelectorAll('#pk .pk').forEach(el => { el.style.display = (!q || (el.dataset.t || '').includes(q)) ? '' : 'none'; });
 }
 function selVisible() { document.querySelectorAll('#pk .pk').forEach(el => { if (el.style.display !== 'none') el.querySelector('input').checked = true; }); }
+const selIds = () => lastShown.filter(id => sel.has(id));
+function toggleSel() {
+  selMode = !selMode; if (!selMode) sel.clear();
+  document.getElementById('selBtn').textContent = selMode ? '✕ 離開選取模式' : '☑ 選取模式（一次移動或刪除多本）';
+  render();
+}
+function togSel(id, on) { if (on) sel.add(id); else sel.delete(id); renderSelBar(); }
+function selAll() { lastShown.forEach(id => sel.add(id)); render(); }
+function selNone() { sel.clear(); render(); }
+function renderSelBar() {
+  const el = document.getElementById('selbar'); if (!el) return;
+  if (!selMode) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = 'block';
+  el.innerHTML = '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><b style="flex:1 0 100%">已選 ' + selIds().length + ' 本（畫面上共 ' + lastShown.length + ' 本，只會處理畫面上看得到的）</b>' +
+    '<button class="g" style="flex:1;padding:8px" onclick="selAll()">☑ 全選目前顯示的</button><button class="g" style="flex:1;padding:8px" onclick="selNone()">☐ 全不選</button>' +
+    '<button style="flex:1;padding:8px" onclick="moveSel()">↪ 移到別組</button><button class="red" style="flex:1;padding:8px" onclick="delSel()">🗑 刪除</button></div>';
+}
+function moveSel() { const ids = selIds(); if (!ids.length) return toast('還沒有選取任何書'); openMv(ids); }
+function delSel() {
+  const ids = new Set(selIds()); if (!ids.size) return toast('還沒有選取任何書');
+  const list = books.filter(b => ids.has(b.id));
+  openDp('刪除選取的 ' + list.length + ' 本', list, () => { books = books.filter(b => !ids.has(b.id)); ids.forEach(i => sel.delete(i)); save(); render(); toast('已刪除 ' + list.length + ' 本'); }, '刪除後無法復原。');
+}
+function openDp(title, list, onOk, note) {
+  dpFn = onOk;
+  const by = {};
+  list.forEach(b => { const k = b.cand ? '匯入書單：' + orOf(b) + (b.candFor ? ' ← ' + b.candFor + ' 準備' : '') : eeOf(b) + ' × ' + orOf(b); by[k] = (by[k] || 0) + 1; });
+  const btns = '<div style="display:flex;gap:8px;margin:8px 0"><button class="g" style="flex:1" onclick="closeDp()">取消</button><button class="red" style="flex:1" onclick="dpOk()">確認刪除（' + list.length + ' 本）</button></div>';
+  document.getElementById('dp').innerHTML = ovlHead('🗑 ' + esc(title), 'closeDp') +
+    '<div class="stat" style="color:#b91c1c">請看過下面的清單，確認沒有要保留的書，再按「確認刪除」。' + (note ? esc(note) : '') + '</div>' + btns +
+    '<div class="stat"><b>分布：</b>' + Object.keys(by).map(k => esc(k) + ' ' + by[k] + ' 本').join('；') + '</div>' +
+    list.slice(0, 300).map(b => '<div class="r"><b>' + esc(b.title || b.isbn || '（無書名）') + '</b><br><span class="s">' + esc((b.cand ? '匯入書單：' + orOf(b) : eeOf(b) + ' × ' + orOf(b)) + '　' + [b.publisher, b.isbn].filter(Boolean).join('　')) + '</span></div>').join('') +
+    (list.length > 300 ? '<div class="stat">…還有 ' + (list.length - 300) + ' 本沒有列出（分布統計已包含）</div>' : '') + btns;
+  document.getElementById('dp').style.display = 'block';
+}
+function closeDp() { document.getElementById('dp').style.display = 'none'; dpFn = null; }
+function dpOk() { const f = dpFn; dpFn = null; document.getElementById('dp').style.display = 'none'; if (f) f(); }
 function candGroups() {
   const m = {};
   books.filter(b => b.cand).forEach(b => { const k = orOf(b) + '||' + (b.candFor || ''); if (!m[k]) m[k] = { or: orOf(b), ee: b.candFor || '', n: 0 }; m[k].n++; });
@@ -981,11 +1026,12 @@ function closeCl() { document.getElementById('cl').style.display = 'none'; }
 function doCl(el) {
   const k = el.dataset.k, a = decodeURIComponent(el.dataset.a), b = decodeURIComponent(el.dataset.b);
   const hit = x => x.cand && (k === 'or' ? orOf(x) === a : k === 'ee' ? (x.candFor || '') === a : orOf(x) === a && (x.candFor || '') === b);
-  const n = books.filter(hit).length;
+  const list = books.filter(hit);
   const what = k === 'or' ? '授權者「' + a + '」匯入的全部書單' : k === 'ee' ? (a ? '被授權者「' + a + '」準備的全部書單' : '沒填準備者的書單') : '「' + a + '」底下' + (b ? '「' + b + '」準備' : '沒填準備者') + '的書單';
-  if (!confirm('清除' + what + '（' + n + ' 本）？\n已經勾選加入清單的書不受影響。')) return;
-  books = books.filter(x => !hit(x)); save(); render(); toast('已清除 ' + n + ' 本');
-  if (candGroups().length) openCl(); else closeCl();
+  openDp('清除' + what + '（' + list.length + ' 本）', list, () => {
+    books = books.filter(x => !hit(x)); save(); render(); toast('已清除 ' + list.length + ' 本');
+    if (candGroups().length) openCl(); else closeCl();
+  }, '只清候選書；已經勾選加入清單的書不受影響。');
 }
 function clearCand() {
   const n = books.filter(b => b.cand && orOf(b) === ctx.or).length;
